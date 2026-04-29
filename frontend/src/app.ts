@@ -1,7 +1,7 @@
 import { addFeed, clearAllItems, postSync } from "./api";
 import { thrownMessage } from "./lib/errors";
 import { loadFeeds } from "./features/feeds";
-import { loadItems } from "./features/items";
+import { bindLoadMore, loadItems } from "./features/items";
 import {
   clearedArticles,
   StatusMsg,
@@ -29,10 +29,11 @@ export async function refreshLists(): Promise<void> {
 }
 
 export async function doSync(quiet?: boolean): Promise<void> {
-  if (!quiet) {
-    setSyncStatus(StatusMsg.syncing);
-  }
+  els.syncNow.disabled = true;
   try {
+    if (!quiet) {
+      setSyncStatus(StatusMsg.syncing);
+    }
     const failures = await postSync();
     await refreshLists();
     if (failures.length > 0) {
@@ -43,6 +44,8 @@ export async function doSync(quiet?: boolean): Promise<void> {
     }
   } catch (e) {
     setSyncStatus(apiErrorFromThrown(e));
+  } finally {
+    els.syncNow.disabled = false;
   }
 }
 
@@ -133,4 +136,5 @@ function bindSyncControls(): void {
 applySyncModeFromStorage(doSync);
 bindForm();
 bindSyncControls();
+bindLoadMore();
 void refreshLists();

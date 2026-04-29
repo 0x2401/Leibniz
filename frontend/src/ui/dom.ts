@@ -46,6 +46,8 @@ export interface ReaderElements {
   clearItems: HTMLButtonElement;
   syncStatus: HTMLElement;
   syncModes: NodeListOf<HTMLInputElement>;
+  loadMore: HTMLButtonElement;
+  loadMoreWrap: HTMLElement;
 }
 
 export const els: ReaderElements = {
@@ -57,4 +59,6 @@ export const els: ReaderElements = {
   clearItems: requiredButton("clear-items"),
   syncStatus: requiredById("sync-status"),
   syncModes,
+  loadMore: requiredButton("load-more"),
+  loadMoreWrap: requiredById("load-more-wrap"),
 };

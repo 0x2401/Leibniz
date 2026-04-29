@@ -1,4 +1,5 @@
-import type { JsonObject } from "../lib/json";
+import type { JsonObject, JsonValue } from "../lib/json";
+import { isJsonObject } from "../lib/json";
 
 export interface FeedRow {
   id: number;
@@ -20,6 +21,13 @@ export interface ItemRow {
   fetched_at: string;
   feed_title: string | null;
   feed_url: string;
+}
+
+export interface ItemsPage {
+  items: ItemRow[];
+  total: number;
+  limit: number;
+  offset: number;
 }
 
 export interface SyncFailure {
@@ -116,6 +124,41 @@ export function tryItemRow(v: JsonObject): ItemRow | null {
     feed_title,
     feed_url,
   };
+}
+
+export function expectItemsPage(data: JsonValue | null): ItemsPage {
+  if (data === null || !isJsonObject(data)) {
+    throw new Error("Invalid response");
+  }
+  const rawItems = data["items"];
+  const total = data["total"];
+  const limit = data["limit"];
+  const offset = data["offset"];
+  if (!Array.isArray(rawItems)) {
+    throw new Error("Invalid response");
+  }
+  if (
+    typeof total !== "number" ||
+    !Number.isFinite(total) ||
+    typeof limit !== "number" ||
+    !Number.isFinite(limit) ||
+    typeof offset !== "number" ||
+    !Number.isFinite(offset)
+  ) {
+    throw new Error("Invalid response");
+  }
+  const items: ItemRow[] = [];
+  for (const item of rawItems) {
+    if (!isJsonObject(item)) {
+      throw new Error("Invalid response");
+    }
+    const row = tryItemRow(item);
+    if (row === null) {
+      throw new Error("Invalid response");
+    }
+    items.push(row);
+  }
+  return { items, total, limit, offset };
 }
 
 export function trySyncFailure(o: JsonObject): SyncFailure | null {

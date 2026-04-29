@@ -439,6 +439,31 @@ body {
   display: none !important;
 }
 
+.load-more-wrap {
+  flex-shrink: 0;
+  padding: 8px 10px 14px;
+  text-align: center;
+  border-top: 1px solid var(--border-subtle);
+  background: var(--bg-main);
+}
+
+.btn-load-more {
+  padding: 8px 18px;
+  font-size: 13px;
+  font-family: var(--font-ui);
+  font-weight: 500;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius);
+  background: var(--bg-raised);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.btn-load-more:hover {
+  background: var(--bg-hover);
+  border-color: var(--text-faint);
+}
+
 @media (max-width: 640px) {
   .sidebar {
     width: 100%;

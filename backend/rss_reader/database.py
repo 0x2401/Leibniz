@@ -5,6 +5,8 @@ from __future__ import annotations
 import sqlite3
 from typing import Any
 
+from flask import g
+
 from .config import DB_PATH
 
 SQL_INIT = """
@@ -31,7 +33,8 @@ CREATE TABLE IF NOT EXISTS items (
 """
 
 _SELECT_FEED_COLUMNS = """
-SELECT id, url, title, created_at, last_sync_at, user_renamed, last_error
+SELECT id, url, title, created_at, last_sync_at, user_renamed, last_error,
+       etag, last_modified
 FROM feeds
 """
 
@@ -51,20 +54,41 @@ FROM items i
 JOIN feeds f ON f.id = i.feed_id
 WHERE (? IS NULL OR i.feed_id = ?)
 ORDER BY COALESCE(i.published_at, i.fetched_at) DESC
-LIMIT ?
+LIMIT ? OFFSET ?
+"""
+
+ITEMS_COUNT_SQL = """
+SELECT COUNT(*) FROM items i
+WHERE (? IS NULL OR i.feed_id = ?)
 """
 
 
-def get_db() -> sqlite3.Connection:
-    conn = sqlite3.connect(DB_PATH)
+def configure_connection(conn: sqlite3.Connection) -> None:
+    conn.execute("PRAGMA journal_mode = WAL")
+    conn.execute("PRAGMA synchronous = NORMAL")
+    conn.execute("PRAGMA cache_size = -64000")
+    conn.execute("PRAGMA mmap_size = 268435456")
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
+
+
+def get_db() -> sqlite3.Connection:
+    if "db" not in g:
+        conn = sqlite3.connect(DB_PATH, check_same_thread=False)
+        configure_connection(conn)
+        g.db = conn
+    return g.db
+
+
+def get_db_connection() -> sqlite3.Connection:
+    conn = sqlite3.connect(DB_PATH, check_same_thread=False)
+    configure_connection(conn)
     return conn
 
 
 def init_db() -> None:
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    conn = get_db()
+    conn = get_db_connection()
     conn.executescript(SQL_INIT)
     feed_cols = {row[1] for row in conn.execute("PRAGMA table_info(feeds)")}
     if "user_renamed" not in feed_cols:
@@ -73,6 +97,19 @@ def init_db() -> None:
         )
     if "last_error" not in feed_cols:
         conn.execute("ALTER TABLE feeds ADD COLUMN last_error TEXT")
+    if "etag" not in feed_cols:
+        conn.execute("ALTER TABLE feeds ADD COLUMN etag TEXT")
+    if "last_modified" not in feed_cols:
+        conn.execute("ALTER TABLE feeds ADD COLUMN last_modified TEXT")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_items_feed_id ON items (feed_id)"
+    )
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_items_feed_sort
+        ON items (feed_id, published_at DESC, fetched_at DESC)
+        """
+    )
     conn.commit()
     conn.close()
 

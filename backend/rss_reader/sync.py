@@ -5,6 +5,8 @@ from __future__ import annotations
 import re
 import sqlite3
 from collections.abc import Mapping
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, TypedDict
 
@@ -16,8 +18,9 @@ from .config import (
     FETCH_TIMEOUT,
     ITEM_SUMMARY_MAX,
     LAST_ERROR_MAX_LEN,
+    SYNC_MAX_WORKERS,
 )
-from .database import get_db
+from .database import get_db_connection
 from .util import utc_now_iso
 
 
@@ -96,42 +99,12 @@ def _is_comment_entry(entry: Mapping[str, Any]) -> bool:
     return False
 
 
-def sync_feed(conn: sqlite3.Connection, feed_row: sqlite3.Row) -> str | None:
-    feed_id = feed_row["id"]
-    url = feed_row["url"]
-    now = utc_now_iso()
-    try:
-        response = httpx.get(
-            url,
-            follow_redirects=True,
-            timeout=FETCH_TIMEOUT,
-            headers=FEED_FETCH_HEADERS,
-        )
-        response.raise_for_status()
-        parsed = feedparser.parse(response.content)
-    except Exception as exc:
-        msg = _format_sync_exception(exc)
-        conn.execute(
-            "UPDATE feeds SET last_sync_at = ?, last_error = ? WHERE id = ?",
-            (now, msg, feed_id),
-        )
-        return msg
-
-    new_title = parsed.feed.get("title")
-    if feed_row["user_renamed"]:
-        conn.execute(
-            "UPDATE feeds SET last_sync_at = ?, last_error = NULL WHERE id = ?",
-            (now, feed_id),
-        )
-    else:
-        conn.execute(
-            """
-            UPDATE feeds SET title = COALESCE(?, title), last_sync_at = ?,
-            last_error = NULL WHERE id = ?
-            """,
-            (new_title, now, feed_id),
-        )
-
+def _collect_item_rows(
+    feed_id: int,
+    parsed: Any,
+    now: str,
+) -> list[tuple[int, str, str, str, str, str | None, str]]:
+    rows: list[tuple[int, str, str, str, str, str | None, str]] = []
     for entry in parsed.entries:
         if not isinstance(entry, Mapping):
             continue
@@ -147,33 +120,207 @@ def sync_feed(conn: sqlite3.Connection, feed_row: sqlite3.Row) -> str | None:
         if len(summary) > ITEM_SUMMARY_MAX:
             summary = summary[:ITEM_SUMMARY_MAX] + "…"
         published = _published_iso(emap)
+        rows.append((feed_id, key, title, link, summary, published, now))
+    return rows
+
+
+@dataclass(frozen=True)
+class FetchOutcome:
+    feed_id: int
+    url: str
+    status_code: int
+    body: bytes | None
+    error: str | None
+    response_etag: str | None
+    response_last_modified: str | None
+
+
+def _fetch_feed_http(row: sqlite3.Row) -> FetchOutcome:
+    feed_id = row["id"]
+    url = row["url"]
+    stored_etag = row["etag"]
+    stored_lm = row["last_modified"]
+    headers = dict(FEED_FETCH_HEADERS)
+    if stored_etag:
+        headers["If-None-Match"] = stored_etag
+    if stored_lm:
+        headers["If-Modified-Since"] = stored_lm
+    try:
+        with httpx.Client(timeout=FETCH_TIMEOUT, follow_redirects=True) as client:
+            response = client.get(url, headers=headers)
+    except Exception as exc:
+        return FetchOutcome(
+            feed_id=feed_id,
+            url=url,
+            status_code=0,
+            body=None,
+            error=_format_sync_exception(exc),
+            response_etag=None,
+            response_last_modified=None,
+        )
+
+    etag = response.headers.get("etag")
+    last_mod = response.headers.get("last-modified")
+    if response.status_code == 304:
+        return FetchOutcome(
+            feed_id=feed_id,
+            url=url,
+            status_code=304,
+            body=None,
+            error=None,
+            response_etag=etag or stored_etag,
+            response_last_modified=last_mod or stored_lm,
+        )
+    try:
+        response.raise_for_status()
+    except Exception as exc:
+        return FetchOutcome(
+            feed_id=feed_id,
+            url=url,
+            status_code=response.status_code,
+            body=None,
+            error=_format_sync_exception(exc),
+            response_etag=None,
+            response_last_modified=None,
+        )
+
+    return FetchOutcome(
+        feed_id=feed_id,
+        url=url,
+        status_code=response.status_code,
+        body=response.content,
+        error=None,
+        response_etag=etag,
+        response_last_modified=last_mod,
+    )
+
+
+def _merge_feed_fetch(
+    conn: sqlite3.Connection,
+    feed_row: sqlite3.Row,
+    outcome: FetchOutcome,
+) -> str | None:
+    feed_id = feed_row["id"]
+    now = utc_now_iso()
+    if outcome.error:
         conn.execute(
+            "UPDATE feeds SET last_sync_at = ?, last_error = ? WHERE id = ?",
+            (now, outcome.error, feed_id),
+        )
+        return outcome.error
+
+    if outcome.status_code == 304:
+        conn.execute(
+            """
+            UPDATE feeds SET last_sync_at = ?, last_error = NULL,
+            etag = COALESCE(?, etag), last_modified = COALESCE(?, last_modified)
+            WHERE id = ?
+            """,
+            (
+                now,
+                outcome.response_etag,
+                outcome.response_last_modified,
+                feed_id,
+            ),
+        )
+        return None
+
+    assert outcome.body is not None
+    parsed = feedparser.parse(outcome.body)
+    new_title = parsed.feed.get("title")
+    if feed_row["user_renamed"]:
+        conn.execute(
+            """
+            UPDATE feeds SET last_sync_at = ?, last_error = NULL,
+            etag = ?, last_modified = ? WHERE id = ?
+            """,
+            (
+                now,
+                outcome.response_etag,
+                outcome.response_last_modified,
+                feed_id,
+            ),
+        )
+    else:
+        conn.execute(
+            """
+            UPDATE feeds SET title = COALESCE(?, title), last_sync_at = ?,
+            last_error = NULL, etag = ?, last_modified = ? WHERE id = ?
+            """,
+            (
+                new_title,
+                now,
+                outcome.response_etag,
+                outcome.response_last_modified,
+                feed_id,
+            ),
+        )
+
+    item_rows = _collect_item_rows(feed_id, parsed, now)
+    if item_rows:
+        conn.executemany(
             """
             INSERT OR IGNORE INTO items
             (feed_id, item_key, title, link, summary, published_at, fetched_at)
             VALUES (?, ?, ?, ?, ?, ?, ?)
             """,
-            (feed_id, key, title, link, summary, published, now),
+            item_rows,
         )
     return None
 
 
+def sync_feed(conn: sqlite3.Connection, feed_row: sqlite3.Row) -> str | None:
+    outcome = _fetch_feed_http(feed_row)
+    return _merge_feed_fetch(conn, feed_row, outcome)
+
+
 def sync_all() -> list[SyncFailure]:
-    conn = get_db()
-    rows = conn.execute(
-        "SELECT id, url, title, user_renamed FROM feeds"
-    ).fetchall()
-    failures: list[SyncFailure] = []
-    for row in rows:
-        err = sync_feed(conn, row)
-        if err:
-            failures.append(
-                {
-                    "feed_id": row["id"],
-                    "url": row["url"],
-                    "error": err,
-                }
-            )
-    conn.commit()
-    conn.close()
-    return failures
+    conn = get_db_connection()
+    try:
+        rows = conn.execute(
+            "SELECT id, url, title, user_renamed, etag, last_modified FROM feeds"
+        ).fetchall()
+        if not rows:
+            conn.commit()
+            return []
+
+        workers = min(SYNC_MAX_WORKERS, max(1, len(rows)))
+        outcomes: list[FetchOutcome | None] = [None] * len(rows)
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            future_to_idx = {
+                pool.submit(_fetch_feed_http, row): i
+                for i, row in enumerate(rows)
+            }
+            for fut in as_completed(future_to_idx):
+                idx = future_to_idx[fut]
+                try:
+                    outcomes[idx] = fut.result()
+                except Exception as exc:
+                    r = rows[idx]
+                    outcomes[idx] = FetchOutcome(
+                        feed_id=r["id"],
+                        url=r["url"],
+                        status_code=0,
+                        body=None,
+                        error=_format_sync_exception(exc),
+                        response_etag=None,
+                        response_last_modified=None,
+                    )
+
+        failures: list[SyncFailure] = []
+        for row, outcome in zip(rows, outcomes, strict=True):
+            assert outcome is not None
+            err = _merge_feed_fetch(conn, row, outcome)
+            if err:
+                failures.append(
+                    {
+                        "feed_id": row["id"],
+                        "url": row["url"],
+                        "error": err,
+                    }
+                )
+        conn.commit()
+        return failures
+    finally:
+        conn.close()
+

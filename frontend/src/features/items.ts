@@ -3,6 +3,12 @@ import { escapeHtml, safeHref, sanitizeFeedBodyHtml } from "../lib/html";
 import { readerState } from "../state";
 import { els } from "../ui/dom";
 
+const LIMIT_ALL = 500;
+const LIMIT_FEED = 200;
+
+let itemsNextOffset = 0;
+let itemsTotalCount = 0;
+
 function formatDate(it: ItemRow): string {
   if (!it.published_at && !it.fetched_at) {
     return "";
@@ -28,10 +34,18 @@ function renderItemRow(it: ItemRow): string {
   return `<a class="title" href="${href}" target="_blank" rel="noopener noreferrer">${title}</a>${meta}${snippet}`;
 }
 
-export async function loadItems(): Promise<void> {
+export async function loadItems(append = false): Promise<void> {
   const banner = document.getElementById("feed-load-error-banner");
   const { selectedFeedId, feedErrorById } = readerState;
-  const items = await listItems(selectedFeedId);
+  if (!append) {
+    itemsNextOffset = 0;
+  }
+  const limit = selectedFeedId === null ? LIMIT_ALL : LIMIT_FEED;
+  const page = await listItems(selectedFeedId, {
+    limit,
+    offset: itemsNextOffset,
+  });
+  itemsTotalCount = page.total;
 
   if (banner) {
     const err =
@@ -54,10 +68,22 @@ export async function loadItems(): Promise<void> {
             `button.feed-select[data-feed-id="${selectedFeedId}"]`
           )?.textContent ?? "Feed";
 
-  els.itemList.innerHTML = "";
-  for (const it of items) {
+  if (!append) {
+    els.itemList.innerHTML = "";
+  }
+  for (const it of page.items) {
     const li = document.createElement("li");
     li.innerHTML = renderItemRow(it);
     els.itemList.appendChild(li);
   }
+
+  itemsNextOffset = page.offset + page.items.length;
+  const hasMore = itemsNextOffset < itemsTotalCount && page.items.length > 0;
+  els.loadMoreWrap.hidden = !hasMore;
+}
+
+export function bindLoadMore(): void {
+  els.loadMore.addEventListener("click", () => {
+    void loadItems(true);
+  });
 }

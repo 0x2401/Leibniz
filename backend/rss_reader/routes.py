@@ -7,8 +7,14 @@ from typing import Any
 
 from flask import Blueprint, jsonify, request, send_from_directory
 
-from .config import ALL_ITEMS_LIMIT, STATIC
+from .config import (
+    ALL_ITEMS_LIMIT,
+    DEFAULT_FEED_ITEMS_LIMIT,
+    MAX_PAGE_ITEMS,
+    STATIC,
+)
 from .database import (
+    ITEMS_COUNT_SQL,
     ITEMS_LIST_SQL,
     LIST_FEEDS_SQL,
     SELECT_FEED_BY_ID_SQL,
@@ -31,7 +37,6 @@ def index() -> Any:
 def list_feeds() -> Any:
     conn = get_db()
     rows = conn.execute(LIST_FEEDS_SQL).fetchall()
-    conn.close()
     return jsonify(rows_to_dicts(rows))
 
 
@@ -51,13 +56,12 @@ def add_feed() -> Any:
         conn.commit()
         row = conn.execute(SELECT_FEED_BY_URL_SQL, (url,)).fetchone()
     except sqlite3.IntegrityError:
-        conn.close()
+        conn.rollback()
         return jsonify({"error": "feed already exists"}), 409
 
     sync_feed(conn, row)
     conn.commit()
     row = conn.execute(SELECT_FEED_BY_ID_SQL, (row["id"],)).fetchone()
-    conn.close()
     return jsonify(dict(row)), 201
 
 
@@ -68,9 +72,7 @@ def feed_by_id(feed_id: int) -> Any:
         cur = conn.execute("DELETE FROM feeds WHERE id = ?", (feed_id,))
         conn.commit()
         if cur.rowcount == 0:
-            conn.close()
             return jsonify({"error": "feed not found"}), 404
-        conn.close()
         return jsonify({"ok": True})
 
     data = request.get_json(silent=True) or {}
@@ -83,11 +85,9 @@ def feed_by_id(feed_id: int) -> Any:
         (title, feed_id),
     )
     if cur.rowcount == 0:
-        conn.close()
         return jsonify({"error": "feed not found"}), 404
     conn.commit()
     row = conn.execute(SELECT_FEED_BY_ID_SQL, (feed_id,)).fetchone()
-    conn.close()
     return jsonify(dict(row))
 
 
@@ -97,18 +97,36 @@ def clear_items() -> Any:
     count = conn.execute("SELECT COUNT(*) FROM items").fetchone()[0]
     conn.execute("DELETE FROM items")
     conn.commit()
-    conn.close()
     return jsonify({"ok": True, "deleted": count})
 
 
 @bp.route("/api/items", methods=["GET"])
 def list_items() -> Any:
     feed_id = request.args.get("feed_id", type=int)
-    limit = ALL_ITEMS_LIMIT if feed_id is None else -1
+    offset = request.args.get("offset", default=0, type=int) or 0
+    if offset < 0:
+        offset = 0
+    limit_raw = request.args.get("limit", type=int)
+    if feed_id is None:
+        default_limit = ALL_ITEMS_LIMIT
+    else:
+        default_limit = DEFAULT_FEED_ITEMS_LIMIT
+    limit = limit_raw if limit_raw is not None else default_limit
+    limit = max(1, min(limit, MAX_PAGE_ITEMS))
+
     conn = get_db()
-    rows = conn.execute(ITEMS_LIST_SQL, (feed_id, feed_id, limit)).fetchall()
-    conn.close()
-    return jsonify(rows_to_dicts(rows))
+    total = conn.execute(ITEMS_COUNT_SQL, (feed_id, feed_id)).fetchone()[0]
+    rows = conn.execute(
+        ITEMS_LIST_SQL, (feed_id, feed_id, limit, offset)
+    ).fetchall()
+    return jsonify(
+        {
+            "items": rows_to_dicts(rows),
+            "total": total,
+            "limit": limit,
+            "offset": offset,
+        }
+    )
 
 
 @bp.route("/api/sync", methods=["POST"])

@@ -5,10 +5,10 @@ import {
   readDeletedCount,
   readErrorFromJson,
 } from "../lib/json";
-import type { FeedRow, ItemRow, SyncFailure } from "./schema";
+import type { FeedRow, ItemsPage, SyncFailure } from "./schema";
 import {
+  expectItemsPage,
   tryFeedRow,
-  tryItemRow,
   trySyncFailure,
 } from "./schema";
 
@@ -46,24 +46,6 @@ function expectFeedArray(data: JsonValue | null): FeedRow[] {
       throw new Error("Invalid response");
     }
     const row = tryFeedRow(item);
-    if (row === null) {
-      throw new Error("Invalid response");
-    }
-    out.push(row);
-  }
-  return out;
-}
-
-function expectItemArray(data: JsonValue | null): ItemRow[] {
-  if (data === null || !Array.isArray(data)) {
-    throw new Error("Invalid response");
-  }
-  const out: ItemRow[] = [];
-  for (const item of data) {
-    if (!isJsonObject(item)) {
-      throw new Error("Invalid response");
-    }
-    const row = tryItemRow(item);
     if (row === null) {
       throw new Error("Invalid response");
     }
@@ -147,10 +129,24 @@ export async function removeFeed(feedId: number): Promise<void> {
   }
 }
 
-export async function listItems(feedId: number | null): Promise<ItemRow[]> {
-  const q = feedId !== null ? `?feed_id=${feedId}` : "";
-  const data = await requestJson(`/api/items${q}`);
-  return expectItemArray(data);
+export async function listItems(
+  feedId: number | null,
+  options?: { limit?: number; offset?: number }
+): Promise<ItemsPage> {
+  const params = new URLSearchParams();
+  if (feedId !== null) {
+    params.set("feed_id", String(feedId));
+  }
+  if (options?.limit !== undefined) {
+    params.set("limit", String(options.limit));
+  }
+  if (options?.offset !== undefined) {
+    params.set("offset", String(options.offset));
+  }
+  const q = params.toString();
+  const path = q ? `/api/items?${q}` : "/api/items";
+  const data = await requestJson(path);
+  return expectItemsPage(data);
 }
 
 export async function clearAllItems(): Promise<number> {

@@ -1,4 +1,10 @@
-export type { FeedRow, ItemRow, ParsedFeedRow, SyncFailure } from "./schema";
+export type {
+  FeedRow,
+  ItemRow,
+  ItemsPage,
+  ParsedFeedRow,
+  SyncFailure,
+} from "./schema";
 export {
   isFeedRow,
   tryFeedRow,
