@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Lexend:wght@500;600&display=swap"
+      rel="stylesheet"
+    />
+    <title>Leibniz</title>
+    <script type="module" crossorigin src="/static/assets/index-CKR0kchi.js"></script>
+    <link rel="stylesheet" crossorigin href="/static/assets/index-By_jj2n6.css">
+  </head>
+  <body>
+    <div class="app">
+      <header class="topbar">
+        <h1 class="logo">Leibniz</h1>
+        <form class="add-form" id="add-form" action="#" method="get">
+          <input
+            type="text"
+            name="url"
+            id="feed-url"
+            placeholder="Feed URL"
+            required
+            autocomplete="off"
+          />
+          <button type="submit">Add subscription</button>
+        </form>
+        <div class="sync-bar">
+          <span class="sync-label">Sync:</span>
+          <label class="sync-option"
+            ><input type="radio" name="sync-mode" value="manual" checked />
+            Manual</label
+          >
+          <label class="sync-option"
+            ><input type="radio" name="sync-mode" value="interval" /> Every 15
+            min</label
+          >
+          <button type="button" id="sync-now" class="btn-sync btn-sync-primary">
+            Sync now
+          </button>
+          <button type="button" id="clear-items" class="btn-sync btn-sync-danger">
+            Clear articles
+          </button>
+          <span class="sync-status" id="sync-status" aria-live="polite"></span>
+        </div>
+      </header>
+      <div class="main">
+        <aside class="sidebar">
+          <div class="sidebar-head">Subscriptions</div>
+          <ul class="feed-list" id="feed-list"></ul>
+        </aside>
+        <section class="content">
+          <div class="content-head" id="content-head">All items</div>
+          <div
+            id="feed-load-error-banner"
+            class="feed-load-error-banner"
+            hidden
+            aria-live="polite"
+          ></div>
+          <ul class="item-list" id="item-list"></ul>
+        </section>
+      </div>
+    </div>
+  </body>
+</html>

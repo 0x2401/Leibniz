@@ -1,0 +1,12 @@
+venv/
+__pycache__/
+*.pyc
+*.db
+.env
+node_modules/
+.git/
+.gitignore
+frontend/node_modules
+*.md
+.pytest_cache
+.pyrightcache

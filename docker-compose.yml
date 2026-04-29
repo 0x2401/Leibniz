@@ -1,0 +1,12 @@
+services:
+  leibniz:
+    build: .
+    ports:
+      - "3000:3000"
+    volumes:
+      - leibniz-data:/data
+    environment:
+      RSS_READER_DB: /data/rss_reader.db
+
+volumes:
+  leibniz-data:
